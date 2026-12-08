@@ -141,3 +141,29 @@ test("news classification, WIIM, tickers, dedupe, reaction, sentiment", () => {
   assert.equal(reactionLabel(2, 0.5, 4), "LOW");
   assert.equal(sentiment(-2), "Bearish"); assert.equal(sentiment(0.3), "Chop");
 });
+
+test("RVOL at an exact minute interpolates inside the half hour", async () => {
+  const { profileAt, rvolAtMinute } = await import("./rvol");
+  const { sessionRanges, SLOTS } = await import("./sessions");
+  // a stock that usually trades 1,000 shares every half hour from 04:00
+  const profile = Array.from({ length: SLOTS }, (_, i) => (i + 1) * 1000);
+  assert.equal(profileAt(profile, 4 * 60), null);                 // nothing has traded at 04:00
+  assert.equal(profileAt(profile, 10 * 60), 12_000);              // 04:00–10:00 = 12 half hours
+  assert.equal(profileAt(profile, 10 * 60 + 15), 12_500);         // halfway through 10:00–10:30
+  assert.equal(rvolAtMinute(25_000, profile, 10 * 60 + 15), 2);   // twice the usual volume by 10:15
+
+  // today's 5-minute bars 09:30–10:10 (8 bars of 10k) after 1k shares pre-market
+  const day = "2026-12-08";
+  const t = (h: number, m: number) => Date.parse(`${day}T05:00:00Z`) + (h * 60 + m) * 60_000; // ET midnight in December = 05:00 UTC
+  const bars = [{ t: t(8, 0), o: 1, h: 1, l: 1, c: 1, v: 1000 }];
+  for (let i = 0; i < 8; i++) bars.push({ t: t(9, 30 + i * 5), o: 2, h: 2 + i, l: 2, c: 2, v: 10_000 });
+  const r = sessionRanges(bars, day, 5);
+  assert.equal(r.endMin, 10 * 60 + 10);
+  assert.equal(r.totalVol, 81_000);
+  assert.equal(r.orDone, true);
+  assert.equal(r.orHigh, 7);                                      // highest high of 09:30–10:00 (bars 0..5)
+  // a pre-market-only day must not look like a full day
+  const pm = sessionRanges(bars.slice(0, 1), day, 5);
+  assert.equal(pm.orDone, false);
+  assert.equal(pm.endMin, 8 * 60 + 5);
+});

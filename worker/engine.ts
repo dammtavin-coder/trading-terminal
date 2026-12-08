@@ -9,12 +9,12 @@ import { makeFinnhub, makeProvider } from "./providers";
 import type { Asset, MarketDataProvider, RawNews, Session } from "./providers/types";
 import { NotSupported } from "./providers/types";
 import { FinnhubClient } from "./providers/finnhub";
-import { latestForm4, fetchForm4, secReady, type ParsedFiling } from "./providers/sec";
+import { latestForm4, fetchForm4, secReady, sharesOutstanding, type ParsedFiling } from "./providers/sec";
 import { fetchRss, RSS_FEEDS } from "./providers/rss";
 import { spdrHoldings } from "./providers/holdings";
 import { pct, ema, emaStatus, tagsFor, avgVolume } from "./metrics/core";
 import { sessionRanges, slotOf, SLOTS, type SessionRanges } from "./metrics/sessions";
-import { averageProfile, rvolAt, rvolFromCurve, marketCurve } from "./metrics/rvol";
+import { averageProfile, rvolAtMinute, rvolFromCurveAt, marketCurve } from "./metrics/rvol";
 import { trackDay2, type Day2 } from "./metrics/day2";
 import { classify, isWiim, dedupeKey } from "./metrics/news";
 import { et, etToUtc, addDays, OPEN, CLOSE, AH_END, PRE_START } from "./metrics/time";
@@ -47,7 +47,8 @@ export class Engine {
   live = new Map<string, Px>();
   delayed = new Map<string, Px>();
   ticks = new Map<string, Px>();
-  mcap = new Map<string, number | null>();
+  mcap = new Map<string, number | null>();   // from Finnhub (most accurate, liquid names only)
+  shares = new Map<string, number>();       // shares outstanding from SEC filings (everyone else)
   holdings = new Map<string, string[]>();
   themesOf = new Map<string, string[]>();
   sectorOf = new Map<string, string>();
@@ -182,6 +183,7 @@ export class Engine {
     this.loop("intraday", 5 * 60_000, () => this.pollIntraday(), 1_000);
     this.loop("profiles", 3600_000, () => this.buildVolumeProfiles(), 60_000);
     if (this.finnhub) this.loop("mcap", 10 * 60_000, () => this.fillMarketCaps(), 30_000);
+    if (secReady()) this.loop("shares", 12 * 3600_000, () => this.loadShares());
     this.startStream();
     this.loop("session-check", 60_000, async () => {
       const before = this.current;
@@ -320,22 +322,36 @@ export class Engine {
     this.scheduleRecompute();
   }
 
+  // yesterday's regular-session high/low (PDH/PDL), fetched once per session in 30-min bars
+  private prevLevels = new Map<string, { h: number | null; l: number | null }>();
+  private prevLevelsFor = "";
+
   private async pollIntraday() {
     if (!this.current || !this.prev || !this.liquid.size) return;
-    const start = new Date(etToUtc(this.prev, PRE_START));
     const symbols = [...this.liquid];
-    const raw = await this.provider!.getBars(symbols, "30Min", start);
+    if (this.prevLevelsFor !== this.prev) {
+      const prevBars = await this.provider!.getBars(symbols, "30Min", new Date(etToUtc(this.prev, OPEN)), new Date(etToUtc(this.prev, CLOSE)));
+      this.prevLevels = new Map();
+      for (const [s, bars] of prevBars) {
+        const r = sessionRanges(bars, this.prev);
+        this.prevLevels.set(s, { h: r.regHigh, l: r.regLow });
+      }
+      this.prevLevelsFor = this.prev;
+    }
+    // today in 5-minute bars, so volume-by-time and levels are at most ~20 minutes old on the free plan
     const end = this.provider!.realtimeFullMarket ? Date.now() : Date.now() - 16 * 60_000;
-    for (const [s, bars] of raw) {
-      // drop the still-forming last bar so volume-by-time compares complete half hours
-      const done = bars.filter((b) => b.t + 30 * 60_000 <= end || et(b.t).date !== this.current);
-      const today = sessionRanges(done, this.current);
-      const prevR = sessionRanges(done, this.prev);
+    const startToday = etToUtc(this.current, PRE_START);
+    const raw = end > startToday ? await this.provider!.getBars(symbols, "5Min", new Date(startToday)) : new Map<string, Bar[]>();
+    for (const s of new Set([...raw.keys(), ...this.prevLevels.keys()])) {
+      // drop the still-forming last bar so volume is only counted for finished 5 minutes
+      const done = (raw.get(s) ?? []).filter((b) => b.t + 5 * 60_000 <= end);
+      const today = sessionRanges(done, this.current, 5);
       const sparkT = done.filter((b) => { const e = et(b.t); return e.date === this.current && e.min >= PRE_START && e.min < AH_END; }).map((b) => b.t);
-      this.intraday.set(s, { today, prevHigh: prevR.regHigh, prevLow: prevR.regLow, sparkT });
+      const pl = this.prevLevels.get(s);
+      this.intraday.set(s, { today, prevHigh: pl?.h ?? null, prevLow: pl?.l ?? null, sparkT });
     }
     this.dataEndTs = Math.max(this.dataEndTs, end);
-    this.setStatus("intraday", true, `${raw.size} symbols · 30-min bars`);
+    this.setStatus("intraday", true, `${raw.size} symbols · 5-min bars`);
     this.scheduleRecompute();
   }
 
@@ -440,7 +456,8 @@ export class Engine {
 
   recompute() {
     if (!this.current) return;
-    const slot = this.dataSlot();
+    const dataEnd = et(this.provider?.realtimeFullMarket ? Date.now() : this.dataEndTs || Date.now() - 16 * 60_000);
+    const dataMin = dataEnd.date === this.current ? dataEnd.min : dataEnd.date > (this.current ?? "") ? AH_END : -1;
     const newsSince = this.prev ? etToUtc(this.prev, CLOSE) : Date.now() - 86400_000;
     const nowEt = et(Date.now());
     const regularNow = this.state === "open";
@@ -476,12 +493,12 @@ export class Engine {
       const vol = td?.v ?? (t && t.lastSlot >= 0 ? t.cumVolBySlot[SLOTS - 1] : null);
       const adv = avgVolume(bars, 30);
 
+      // RVOL = volume so far ÷ this stock's usual volume by the same minute (see metrics/rvol.ts)
       let rvol: number | null = null;
-      if (t && t.lastSlot >= 0 && slot >= 0) {
-        const k = Math.min(slot, SLOTS - 1);
-        rvol = rvolAt(t.cumVolBySlot[k], this.volProfile.get(s) ?? null, k) ?? rvolFromCurve(t.cumVolBySlot[k], adv, this.curve, k);
-      } else if (vol != null && slot >= 0) {
-        rvol = rvolFromCurve(vol, adv, this.curve, slot);
+      if (t && t.endMin > PRE_START) {
+        rvol = rvolAtMinute(t.totalVol, this.volProfile.get(s) ?? null, t.endMin) ?? rvolFromCurveAt(t.totalVol, adv, this.curve, t.endMin);
+      } else if (vol != null && dataMin > PRE_START) {
+        rvol = rvolFromCurveAt(vol, adv, this.curve, dataMin);
       }
 
       const chg = pct(price, prevClose);
@@ -513,9 +530,9 @@ export class Engine {
         rvol,
         pdh, pdl, pmh: t?.pmh ?? null, pml: t?.pml ?? null, pmVol: t ? t.pmVol : null, pmPct,
         ahHigh: t?.ahHigh ?? null, ahLow: t?.ahLow ?? null, ahPct, ahVol: t ? t.ahVol : null, regClose,
-        orHigh: t?.orHigh ?? null, orDist: pct(price, t?.orHigh ?? null),
+        orHigh: t?.orDone ? t.orHigh : null, orDist: t?.orDone ? pct(price, t.orHigh) : null,
         ema8: e8, ema: emaStatus(price, e8, SETTINGS.emaTestingPct),
-        mcap: this.mcap.get(s) ?? null,
+        mcap: this.mcap.get(s) ?? (price != null && this.shares.has(s) ? this.shares.get(s)! * price : null),
         sector: this.sectorOf.get(s) ?? null,
         themes: this.themesOf.get(s) ?? [],
         tags: [],
@@ -584,6 +601,13 @@ export class Engine {
     }
     this.buildThemeMaps();
     this.setStatus("holdings", ok > 0, `${ok} SPDR holdings files`);
+    this.scheduleRecompute();
+  }
+
+  private async loadShares() {
+    const m = await sharesOutstanding();
+    if (m.size) this.shares = m;
+    this.setStatus("shares", m.size > 0, `${m.size} companies' shares outstanding (SEC)`);
     this.scheduleRecompute();
   }
 

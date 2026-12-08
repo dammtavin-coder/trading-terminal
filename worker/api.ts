@@ -21,11 +21,12 @@ const filtersFrom = (q: Q, d: Filters): Filters => ({
   minPrice: num(q, "minPrice", d.minPrice), minVol: num(q, "minVol", d.minVol),
   minMcap: num(q, "minMcap", d.minMcap), minRvol: num(q, "minRvol", d.minRvol),
 });
-// a missing value (e.g. no market cap yet) doesn't exclude a stock — we never guess
+// A market-cap filter only lets through stocks whose market cap we actually know to be big enough
+// (an unknown market cap is usually a tiny or foreign company, so it doesn't pass).
 const passes = (r: Row, f: Filters, volField: "vol" | "adv" = "vol") =>
   (r.price == null || r.price >= f.minPrice) &&
   (f.minVol <= 0 || (r[volField] ?? 0) >= f.minVol) &&
-  (f.minMcap <= 0 || r.mcap == null || r.mcap >= f.minMcap) &&
+  (f.minMcap <= 0 || (r.mcap != null && r.mcap >= f.minMcap)) &&
   (f.minRvol <= 0 || (r.rvol ?? 0) >= f.minRvol);
 
 function sortRows(rows: Row[], key: string, dir: string) {
@@ -128,16 +129,16 @@ export function handlers(e: Engine, u: User) {
       const term = (q.get("q") || "").toUpperCase();
       let list = base.filter((r) => tabTest(e, u, tab, r) && (!term || r.s.startsWith(term)));
       list = sortRows(list, q.get("sort") || "rvol", q.get("dir") || "desc");
-      const liquid = all.filter((r) => e.liquid.has(r.s));
-      const above = liquid.filter((r) => r.tags.includes("Above PDH"));
-      const below = liquid.filter((r) => r.tags.includes("Below PDL"));
       const topRvol = sortRows(base.filter((r) => r.rvol != null), "rvol", "desc")[0] ?? null;
       const topMover = sortRows(base.filter((r) => r.chg != null), "absChg", "desc")[0] ?? null;
       return {
         rows: list.slice(0, num(q, "limit", 200)), total: list.length, scanned: all.length, counts, filters: f,
         stats: {
-          bullish: base.filter((r) => r.tags.includes("Above PDH")).length, bullishAll: above.length,
-          bearish: base.filter((r) => r.tags.includes("Below PDL")).length, bearishAll: below.length,
+          // signals among the stocks that pass your filters: any break of yesterday's or pre-market's high/low
+          bullish: base.filter((r) => r.tags.includes("Above PDH") || r.tags.includes("Above PMH")).length,
+          bullishAll: base.filter((r) => r.tags.includes("Above PDH")).length,
+          bearish: base.filter((r) => r.tags.includes("Below PDL") || r.tags.includes("Below PML")).length,
+          bearishAll: base.filter((r) => r.tags.includes("Below PDL")).length,
           topRvol: topRvol && { s: topRvol.s, name: topRvol.name, rvol: topRvol.rvol },
           topMover: topMover && { s: topMover.s, chg: topMover.chg, tags: topMover.tags },
         },

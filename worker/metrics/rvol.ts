@@ -1,4 +1,5 @@
 import { SLOTS } from "./sessions";
+import { PRE_START } from "./time";
 
 /**
  * Time-of-day adjusted RVOL.
@@ -14,6 +15,32 @@ export function averageProfile(days: number[][]): number[] | null {
   const out = new Array(SLOTS).fill(0);
   for (const d of days) for (let i = 0; i < SLOTS; i++) out[i] += d[i] ?? 0;
   return out.map((v) => v / days.length);
+}
+
+/**
+ * Average cumulative volume at an exact minute (ET), interpolating inside the half-hour slot.
+ * Example: at 10:12 (slot 12 = 10:00–10:30) → cum at 10:00 + 12/30 of the 10:00–10:30 volume.
+ */
+export function profileAt(profile: number[] | null, minute: number): number | null {
+  if (!profile) return null;
+  const off = minute - PRE_START;
+  if (off <= 0) return null;
+  const i = Math.floor(off / 30);
+  if (i >= SLOTS) return profile[SLOTS - 1];
+  const before = i > 0 ? profile[i - 1] : 0;
+  return before + ((off % 30) / 30) * (profile[i] - before);
+}
+
+/** RVOL at an exact minute: today's volume so far ÷ the usual volume by that minute. */
+export function rvolAtMinute(todayCum: number, profile: number[] | null, minute: number): number | null {
+  const base = profileAt(profile, minute);
+  return base && base > 0 ? todayCum / base : null;
+}
+
+/** Same, for stocks without their own history: ADV × the market-wide share traded by that minute. */
+export function rvolFromCurveAt(todayVol: number, adv: number | null, curve: number[] | null, minute: number): number | null {
+  const frac = profileAt(curve, minute);
+  return adv && frac && frac > 0 ? todayVol / (adv * frac) : null;
 }
 
 export function rvolAt(todayCum: number, avgProfile: number[] | null, slot: number): number | null {

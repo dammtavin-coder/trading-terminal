@@ -134,3 +134,34 @@ export async function fetchForm4(acc: string, indexUrl: string, filedAt: number)
     hasS: txs.some((t) => t.code === "S"),
   };
 }
+
+/**
+ * Shares outstanding for every US-listed company that files with the SEC, in a handful of requests:
+ * the XBRL "frames" API gives every company's dei:EntityCommonStockSharesOutstanding for a quarter,
+ * and company_tickers.json maps the SEC's company number (CIK) to a ticker.
+ * Market cap = shares outstanding × price. Foreign companies that don't file this field are left out
+ * (their market cap stays unknown rather than guessed).
+ */
+export async function sharesOutstanding(): Promise<Map<string, number>> {
+  const tickers = JSON.parse(await get("https://www.sec.gov/files/company_tickers.json")) as Record<string, { cik_str: number; ticker: string }>;
+  const byCik = new Map<number, { val: number; end: string }>();
+  // the last six calendar quarters, newest first; keep each company's most recent figure
+  const now = new Date();
+  let y = now.getUTCFullYear(), q = Math.floor(now.getUTCMonth() / 3) + 1;
+  for (let i = 0; i < 6; i++) {
+    try {
+      const frame = JSON.parse(await get(`https://data.sec.gov/api/xbrl/frames/dei/EntityCommonStockSharesOutstanding/shares/CY${y}Q${q}I.json`));
+      for (const r of frame.data as { cik: number; val: number; end: string }[]) {
+        const cur = byCik.get(r.cik);
+        if (r.val > 0 && (!cur || r.end > cur.end)) byCik.set(r.cik, { val: r.val, end: r.end });
+      }
+    } catch { /* that quarter isn't published yet */ }
+    if (--q === 0) { q = 4; y--; }
+  }
+  const out = new Map<string, number>();
+  for (const t of Object.values(tickers)) {
+    const v = byCik.get(t.cik_str);
+    if (v) out.set(t.ticker.replace("-", ".").toUpperCase(), v.val);
+  }
+  return out;
+}
