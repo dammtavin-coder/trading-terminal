@@ -24,8 +24,8 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
   const { versions } = useLive();
   const [me, setMe] = useState<{ name: string; email: string | null }>({ name: "", email: null });
   useEffect(() => {
-    Promise.all([fetch("/api/me").then((r) => r.json()), fetch("/api/session").then((r) => r.json())])
-      .then(([a, b]) => setMe({ name: a.displayName || "", email: b.email }))
+    fetch("/api/me").then((r) => r.json())
+      .then((a) => setMe({ name: a.displayName || "", email: a.email || null }))
       .catch(() => {});
   }, [versions.user]);
   const name = me.name || s.displayName || "Trader";
@@ -111,7 +111,7 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
               <>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13px] font-medium">{name}</div>
-                  <div className="truncate text-2xs text-faint">{me.email || "login off on this PC"}</div>
+                  <div className="truncate text-2xs text-faint">{me.email || ""}</div>
                 </div>
                 <a href="/api/logout" className="text-muted hover:text-fg" aria-label="Log out" title="Log out">
                   <LogOut size={16} />

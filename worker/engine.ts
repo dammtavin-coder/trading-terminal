@@ -1,7 +1,7 @@
 // The data engine: pulls market data, news and filings, computes every metric and keeps the
 // latest "row" for every stock in memory. The web pages read from here through worker/api.ts,
 // and changes are pushed to browsers over the WebSocket (server.ts).
-import type { Bar, Filing, IndexQuote, MarketState, NewsItem, Pick, PriceAlert, ProviderInfo, Row, ServerPush } from "../lib/types";
+import type { Bar, Filing, IndexQuote, MarketState, NewsItem, Pick, PriceAlert, ProviderInfo, Row, ServerPush, User } from "../lib/types";
 import { SETTINGS } from "../config/settings";
 import { SECTOR_ETFS, INDEX_SYMBOLS } from "../config/sectors";
 import { Store } from "./db";
@@ -61,10 +61,16 @@ export class Engine {
   filings: ParsedFiling[] = [];
   private filingIds = new Set<string>();
 
+  // Everyone's lists, combined: the engine streams and watches news for all of them.
+  // Each user only ever sees their own (watchOf / picksOf / alertsOf).
+  users = new Map<number, User>();
+  watchBy = new Map<number, string[]>();
   watch: string[] = [];
   picks: Pick[] = [];
   alerts: PriceAlert[] = [];
-  displayName = "";
+  watchOf(uid: number) { return this.watchBy.get(uid) ?? []; }
+  picksOf(uid: number) { return this.picks.filter((p) => p.userId === uid); }
+  alertsOf(uid: number) { return this.alerts.filter((a) => a.userId === uid); }
 
   versions: Record<string, number> = { market: 0, news: 0, form4: 0, user: 0 };
   status: Record<string, Status> = {};
@@ -122,10 +128,7 @@ export class Engine {
   // ------------------------------------------------------------------ boot
   async start() {
     await this.store.init();
-    this.watch = await this.store.watchlist();
-    this.picks = await this.store.picks();
-    this.alerts = await this.store.alerts();
-    this.displayName = (await this.store.getKv("displayName")) || "";
+    await this.loadUsers();
     for (const [s, p] of await this.store.profiles()) this.mcap.set(s, p.mcap);
     for (const n of await this.store.recentNews(Date.now() - 4 * 86400_000)) this.addNews(n, false);
     for (const f of (await this.store.recentFilings(Date.now() - 8 * 86400_000)) as ParsedFiling[]) this.addFiling(f);
@@ -547,7 +550,7 @@ export class Engine {
       if ((a.direction === "above" && r.price >= a.price) || (a.direction === "below" && r.price <= a.price)) {
         a.triggeredAt = Date.now();
         this.store.triggerAlert(a.id).catch(() => {});
-        this.emit({ type: "toast", kind: "alert", symbol, ts: Date.now(), title: `${symbol} ${a.direction} $${a.price}`, body: `${symbol} is at $${r.price.toFixed(2)}` });
+        this.emit({ type: "toast", kind: "alert", userId: a.userId, symbol, ts: Date.now(), title: `${symbol} ${a.direction} $${a.price}`, body: `${symbol} is at $${r.price.toFixed(2)}` });
         this.bump("user");
       }
     }
@@ -617,8 +620,11 @@ export class Engine {
       this.newsBySymbol.set(s, list);
     }
     if (fresh && Date.now() - n.ts < 15 * 60_000) {
-      const hit = n.symbols.find((s) => this.watch.includes(s) || this.picks.some((p) => p.symbol === s));
-      if (hit) this.emit({ type: "toast", kind: "catalyst", symbol: hit, ts: n.ts, title: hit, body: n.headline });
+      for (const uid of this.users.keys()) {
+        const mine = new Set([...this.watchOf(uid), ...this.picksOf(uid).map((p) => p.symbol)]);
+        const hit = n.symbols.find((s) => mine.has(s));
+        if (hit) this.emit({ type: "toast", kind: "catalyst", userId: uid, symbol: hit, ts: n.ts, title: hit, body: n.headline });
+      }
     }
     return true;
   }
@@ -709,10 +715,17 @@ export class Engine {
   }
 
   // ------------------------------------------------------------------ user data
-  async reloadUser() {
-    this.watch = await this.store.watchlist();
+  private async loadUsers() {
+    this.users = new Map((await this.store.allUsers()).map((u) => [u.id, u]));
+    this.watchBy = new Map();
+    for (const r of await this.store.watchlists()) this.watchBy.set(r.userId, [...(this.watchBy.get(r.userId) || []), r.symbol]);
+    this.watch = [...new Set([...this.watchBy.values()].flat())];
     this.picks = await this.store.picks();
     this.alerts = await this.store.alerts();
+  }
+
+  async reloadUser() {
+    await this.loadUsers();
     for (const s of [...this.watch, ...this.picks.map((p) => p.symbol)]) if (this.assets.has(s)) this.liquid.add(s);
     this.resubscribe();
     this.bump("user");

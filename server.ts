@@ -2,14 +2,15 @@
 //   • the Next.js website
 //   • the data engine (worker/engine.ts)
 //   • /api/* JSON endpoints and a WebSocket at /ws for live updates
-//   • login (one user: APP_EMAIL / APP_PASSWORD)
+//   • accounts: sign up / log in (each person has their own watchlist, picks and alerts)
 //   • keep-awake pings during market hours on Render
 import "./worker/env";
 import http from "node:http";
 import crypto from "node:crypto";
 import next from "next";
 import { WebSocketServer, WebSocket } from "ws";
-import { getEngine } from "./worker/engine";
+import { getEngine, type Engine } from "./worker/engine";
+import type { User } from "./lib/types";
 import { handleApi } from "./worker/api";
 import { et } from "./worker/metrics/time";
 import { log } from "./worker/util";
@@ -19,49 +20,104 @@ const port = Number(process.env.PORT || 3000);
 const app = next({ dev });
 const handle = app.getRequestHandler();
 
-// ------------------------------------------------------------------ login (single user)
-const EMAIL = (process.env.APP_EMAIL || "").toLowerCase();
-const PASSWORD = process.env.APP_PASSWORD || "";
+// ------------------------------------------------------------------ accounts
+// Anyone can create an account on the login page. Set SIGNUP_CODE to require an invite code,
+// so only people you give the code to can sign up. Passwords are stored as scrypt hashes.
+// If APP_EMAIL + APP_PASSWORD are set, that account is created automatically on first start.
 const SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString("hex");
-const authOn = !!PASSWORD;
+const SIGNUP_CODE = process.env.SIGNUP_CODE || "";
 const COOKIE = "tt_session";
 const MONTH = 30 * 86400;
 
 const sign = (v: string) => crypto.createHmac("sha256", SECRET).update(v).digest("base64url");
-function makeToken() {
-  const v = `${Date.now() + MONTH * 1000}`;
+const sameText = (a: string, b: string) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+function makeToken(uid: number) {
+  const v = `${uid}.${Date.now() + MONTH * 1000}`;
   return `${v}.${sign(v)}`;
 }
-function validToken(t?: string) {
-  if (!t) return false;
-  const [v, s] = t.split(".");
-  if (!v || !s) return false;
-  const good = sign(v);
-  return s.length === good.length && crypto.timingSafeEqual(Buffer.from(s), Buffer.from(good)) && Number(v) > Date.now();
+function hashPassword(pw: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  return `${salt}:${crypto.scryptSync(pw, salt, 64).toString("hex")}`;
+}
+function checkPassword(pw: string, stored: string): boolean {
+  const [salt, hash] = stored.split(":");
+  if (!salt || !hash) return false;
+  return sameText(crypto.scryptSync(pw, salt, 64).toString("hex"), hash);
 }
 function cookieOf(req: http.IncomingMessage) {
   const m = (req.headers.cookie || "").match(new RegExp(`${COOKIE}=([^;]+)`));
   return m?.[1];
 }
-const loggedIn = (req: http.IncomingMessage) => !authOn || validToken(cookieOf(req));
-const PUBLIC = [/^\/login/, /^\/_next\//, /^\/icon\.svg$/, /^\/api\/(login|health)$/, /^\/favicon/];
+/** The logged-in user for this request, or null. */
+function userOf(req: http.IncomingMessage, engine: Engine): User | null {
+  const t = cookieOf(req);
+  if (!t) return null;
+  const [uid, exp, sig] = t.split(".");
+  if (!uid || !exp || !sig || !sameText(sig, sign(`${uid}.${exp}`)) || Number(exp) < Date.now()) return null;
+  return engine.users.get(Number(uid)) ?? null;
+}
+const PUBLIC = [/^\/login/, /^\/_next\//, /^\/icon\.svg$/, /^\/api\/(login|signup|health|session)$/, /^\/favicon/];
 
-let failures = 0;
-async function login(req: http.IncomingMessage, res: http.ServerResponse) {
+// slow down password guessing, per visitor
+const failures = new Map<string, number>();
+const ipOf = (req: http.IncomingMessage) => String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+
+async function readJson(req: http.IncomingMessage): Promise<any> {
   const chunks: Buffer[] = [];
-  for await (const c of req) chunks.push(c as Buffer);
-  const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-  await new Promise((r) => setTimeout(r, Math.min(failures, 10) * 300)); // slows down password guessing
-  const eq = (a: string, b: string) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
-  if (authOn && eq(String(body.email || "").toLowerCase(), EMAIL) && eq(String(body.password || ""), PASSWORD)) {
-    failures = 0;
-    const secure = process.env.RENDER ? "; Secure" : "";
-    res.writeHead(200, { "set-cookie": `${COOKIE}=${makeToken()}; HttpOnly; Path=/; Max-Age=${MONTH}; SameSite=Lax${secure}`, "content-type": "application/json" });
-    res.end('{"ok":true}');
-  } else {
-    failures++;
-    res.writeHead(401, { "content-type": "application/json" }).end('{"error":"Wrong email or password"}');
+  let size = 0;
+  for await (const c of req) { size += (c as Buffer).length; if (size > 10_000) throw new Error("too big"); chunks.push(c as Buffer); }
+  try { return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); } catch { return {}; }
+}
+function sendJson(res: http.ServerResponse, code: number, body: unknown, cookie?: string) {
+  const headers: Record<string, string> = { "content-type": "application/json", "cache-control": "no-store" };
+  if (cookie) headers["set-cookie"] = cookie;
+  res.writeHead(code, headers).end(JSON.stringify(body));
+}
+const sessionCookie = (uid: number) => `${COOKIE}=${makeToken(uid)}; HttpOnly; Path=/; Max-Age=${MONTH}; SameSite=Lax${process.env.RENDER ? "; Secure" : ""}`;
+
+async function login(req: http.IncomingMessage, res: http.ServerResponse, engine: Engine) {
+  const ip = ipOf(req);
+  const body = await readJson(req);
+  await new Promise((r) => setTimeout(r, Math.min(failures.get(ip) ?? 0, 10) * 300));
+  const email = String(body.email || "").trim().toLowerCase();
+  const u = email ? await engine.store.userByEmail(email) : null;
+  if (u && checkPassword(String(body.password || ""), u.passHash)) {
+    failures.delete(ip);
+    return sendJson(res, 200, { ok: true }, sessionCookie(u.id));
   }
+  failures.set(ip, (failures.get(ip) ?? 0) + 1);
+  sendJson(res, 401, { error: "Wrong email or password" });
+}
+
+async function signup(req: http.IncomingMessage, res: http.ServerResponse, engine: Engine) {
+  const ip = ipOf(req);
+  const body = await readJson(req);
+  await new Promise((r) => setTimeout(r, Math.min(failures.get(ip) ?? 0, 10) * 300));
+  const name = String(body.name || "").trim().slice(0, 32);
+  const email = String(body.email || "").trim().toLowerCase();
+  const password = String(body.password || "");
+  if (SIGNUP_CODE && !sameText(String(body.code || ""), SIGNUP_CODE)) {
+    failures.set(ip, (failures.get(ip) ?? 0) + 1);
+    return sendJson(res, 400, { error: "That invite code isn't right" });
+  }
+  if (!name) return sendJson(res, 400, { error: "Enter your name" });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return sendJson(res, 400, { error: "Enter a valid email" });
+  if (password.length < 8) return sendJson(res, 400, { error: "Password must be at least 8 characters" });
+  if (await engine.store.userByEmail(email)) return sendJson(res, 400, { error: "An account with that email already exists — log in instead" });
+  const u = await engine.store.createUser(email, name, hashPassword(password));
+  await engine.reloadUser();
+  log("server", `new account #${u.id}`);
+  sendJson(res, 200, { ok: true }, sessionCookie(u.id));
+}
+
+/** Creates the APP_EMAIL / APP_PASSWORD account the first time, if those are set. */
+async function ensureOwner(engine: Engine) {
+  const email = (process.env.APP_EMAIL || "").trim().toLowerCase();
+  const pw = process.env.APP_PASSWORD || "";
+  if (!email || !pw || (await engine.store.userByEmail(email))) return;
+  await engine.store.createUser(email, email.split("@")[0], hashPassword(pw));
+  await engine.reloadUser();
+  log("server", "created the APP_EMAIL account");
 }
 
 // ------------------------------------------------------------------ start
@@ -69,31 +125,37 @@ async function main() {
   await app.prepare();
   const engine = getEngine();
   await engine.start();
+  await ensureOwner(engine);
 
   const server = http.createServer(async (req, res) => {
     const path = (req.url || "/").split("?")[0];
-    if (path === "/api/login" && req.method === "POST") return login(req, res);
+    try {
+      if (path === "/api/login" && req.method === "POST") return await login(req, res, engine);
+      if (path === "/api/signup" && req.method === "POST") return await signup(req, res, engine);
+    } catch {
+      return sendJson(res, 400, { error: "Bad request" });
+    }
     if (path === "/api/logout") {
       res.writeHead(302, { "set-cookie": `${COOKIE}=; Path=/; Max-Age=0`, location: "/login" });
       return res.end();
     }
-    if (!loggedIn(req) && !PUBLIC.some((r) => r.test(path))) {
-      if (path.startsWith("/api/")) return res.writeHead(401).end('{"error":"login required"}');
+    const user = userOf(req, engine);
+    if (path === "/api/session") return sendJson(res, 200, { user, signupCode: !!SIGNUP_CODE });
+    if (!user && !PUBLIC.some((r) => r.test(path))) {
+      if (path.startsWith("/api/")) return sendJson(res, 401, { error: "login required" });
       res.writeHead(302, { location: "/login" });
       return res.end();
     }
-    if (path === "/api/session") {
-      res.writeHead(200, { "content-type": "application/json" });
-      return res.end(JSON.stringify({ authOn, email: authOn ? EMAIL : null }));
-    }
-    if (path.startsWith("/api/")) return handleApi(engine, req, res);
+    if (path.startsWith("/api/") && user) return handleApi(engine, user, req, res);
     return handle(req, res);
   });
 
   // live updates
   const wss = new WebSocketServer({ noServer: true });
+  const owner = new WeakMap<WebSocket, number>(); // which user each live connection belongs to
   server.on("upgrade", (req, socket, head) => {
-    if (req.url?.startsWith("/ws") && loggedIn(req)) wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+    const user = req.url?.startsWith("/ws") ? userOf(req, engine) : null;
+    if (user) wss.handleUpgrade(req, socket, head, (ws) => { owner.set(ws, user.id); wss.emit("connection", ws, req); });
     else if (!req.url?.startsWith("/_next")) socket.destroy();
   });
   wss.on("connection", (ws) => {
@@ -101,12 +163,13 @@ async function main() {
   });
   engine.on((msg) => {
     const data = JSON.stringify(msg);
-    for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(data);
+    const only = "userId" in msg ? msg.userId : undefined; // personal alerts go only to their owner
+    for (const c of wss.clients) if (c.readyState === WebSocket.OPEN && (only == null || owner.get(c) === only)) c.send(data);
   });
   // heartbeat so proxies don't drop idle sockets
   setInterval(() => { for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.ping(); }, 25_000);
 
-  server.listen(port, () => log("server", `Tavin Terminal on http://localhost:${port}${authOn ? "" : "  (login off: set APP_PASSWORD to require one)"}`));
+  server.listen(port, () => log("server", `Tavin Terminal on http://localhost:${port}${SIGNUP_CODE ? "  (sign-up needs the invite code)" : "  (anyone can sign up: set SIGNUP_CODE to require an invite code)"}`));
 
   // Render's free plan sleeps after 15 min without visitors. Keep the app awake on weekdays
   // 3:50 AM – 8:15 PM ET by visiting ourselves; it sleeps nights and weekends to save free hours.

@@ -98,12 +98,13 @@ export type Filing = {
 };
 
 export type Pick = {
-  id: number; symbol: string; trend: "Bullish" | "Bearish"; setup: string; notes: string;
+  id: number; userId: number; symbol: string; trend: "Bullish" | "Bearish"; setup: string; notes: string;
   confidence: "high" | "normal"; createdAt: number; updatedAt: number;
 };
 export type PriceAlert = {
-  id: number; symbol: string; direction: "above" | "below"; price: number; createdAt: number; triggeredAt: number | null;
+  id: number; userId: number; symbol: string; direction: "above" | "below"; price: number; createdAt: number; triggeredAt: number | null;
 };
+export type User = { id: number; email: string; name: string };
 export type ChatMessage = {
   id: number; channel: string; author: string; body: string; isAlert: boolean; createdAt: number;
 };
@@ -114,5 +115,5 @@ export type ServerPush =
   | { type: "indices"; indices: IndexQuote[] }
   | { type: "state"; state: MarketState; provider: ProviderInfo }
   | { type: "version"; key: string; v: number }
-  | { type: "toast"; kind: "catalyst" | "alert" | "chat"; title: string; body: string; symbol?: string; ts: number }
+  | { type: "toast"; kind: "catalyst" | "alert" | "chat"; title: string; body: string; symbol?: string; ts: number; userId?: number }
   | { type: "chat"; message: ChatMessage };

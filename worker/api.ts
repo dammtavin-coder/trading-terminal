@@ -1,7 +1,7 @@
 // JSON endpoints the pages call. Everything is computed from the engine's in-memory rows.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Engine } from "./engine";
-import type { NewsItem, Row } from "../lib/types";
+import type { NewsItem, Row, User } from "../lib/types";
 import { SETTINGS, DEFAULT_FILTERS } from "../config/settings";
 import { SECTOR_ETFS, SECTOR_SYMBOLS } from "../config/sectors";
 import { breadth, BUCKETS } from "./metrics/breadth";
@@ -49,10 +49,10 @@ function sortRows(rows: Row[], key: string, dir: string) {
 }
 
 /** The filter tabs shared by Live Scanner and Extended Hours. */
-function tabTest(e: Engine, tab: string, r: Row): boolean {
+function tabTest(e: Engine, u: User, tab: string, r: Row): boolean {
   switch (tab) {
-    case "picks": return e.picks.some((p) => p.symbol === r.s);
-    case "mine": return e.watch.includes(r.s);
+    case "picks": return e.picksOf(u.id).some((p) => p.symbol === r.s);
+    case "mine": return e.watchOf(u.id).includes(r.s);
     // "Setup Model": breaking yesterday's high or low on at least 1.5× normal volume
     case "model": return (r.tags.includes("Above PDH") || r.tags.includes("Below PDL")) && (r.rvol ?? 0) >= 1.5;
     case "news": return r.newsCount > 0;
@@ -91,8 +91,9 @@ function reaction(e: Engine, n: NewsItem) {
 }
 
 // ---------------------------------------------------------------------- handlers
-export function handlers(e: Engine) {
+export function handlers(e: Engine, u: User) {
   const row = (s: string) => e.rows.get(s) ?? null;
+  const watch = e.watchOf(u.id), myPicks = e.picksOf(u.id), myAlerts = e.alertsOf(u.id);
 
   return {
     "GET /api/health": () => ({ ok: true, uptime: e.uptime() }),
@@ -122,10 +123,10 @@ export function handlers(e: Engine) {
       const f = filtersFrom(q, DEFAULT_FILTERS.scanner);
       const all = [...e.rows.values()].filter((r) => !INDEX_LIKE.has(r.s));
       const base = all.filter((r) => passes(r, f));
-      const counts = Object.fromEntries(TABS.map((t) => [t, base.filter((r) => tabTest(e, t, r)).length]));
+      const counts = Object.fromEntries(TABS.map((t) => [t, base.filter((r) => tabTest(e, u, t, r)).length]));
       const tab = q.get("tab") || "all";
       const term = (q.get("q") || "").toUpperCase();
-      let list = base.filter((r) => tabTest(e, tab, r) && (!term || r.s.startsWith(term)));
+      let list = base.filter((r) => tabTest(e, u, tab, r) && (!term || r.s.startsWith(term)));
       list = sortRows(list, q.get("sort") || "rvol", q.get("dir") || "desc");
       const liquid = all.filter((r) => e.liquid.has(r.s));
       const above = liquid.filter((r) => r.tags.includes("Above PDH"));
@@ -152,10 +153,10 @@ export function handlers(e: Engine) {
       const extPct = (r: Row) => (session === "pre" ? r.pmPct : session === "after" ? r.ahPct : r.ahPct ?? r.pmPct);
       const extVol = (r: Row) => (session === "pre" ? r.pmVol : session === "after" ? r.ahVol : (r.ahVol ?? 0) + (r.pmVol ?? 0));
       const base = all.filter((r) => passes(r, f, "adv") && (extVol(r) ?? 0) >= minExt && extPct(r) != null);
-      const counts = Object.fromEntries(TABS.map((t) => [t, base.filter((r) => tabTest(e, t, r)).length]));
+      const counts = Object.fromEntries(TABS.map((t) => [t, base.filter((r) => tabTest(e, u, t, r)).length]));
       const tab = q.get("tab") || "all";
       const term = (q.get("q") || "").toUpperCase();
-      let list = base.filter((r) => tabTest(e, tab, r) && (!term || r.s.startsWith(term)));
+      let list = base.filter((r) => tabTest(e, u, tab, r) && (!term || r.s.startsWith(term)));
       const sortKey = q.get("sort") || "ext";
       list = sortKey === "ext"
         ? list.sort((a, b) => (q.get("dir") === "asc" ? 1 : -1) * ((extPct(a) ?? 0) - (extPct(b) ?? 0)))
@@ -284,7 +285,7 @@ export function handlers(e: Engine) {
       const b = breadth(rows.map((r) => r.chg as number));
       const spy = row("SPY")?.chg ?? null, qqq = row("QQQ")?.chg ?? null;
       const bias = marketBias(b.advancers, b.decliners, spy, qqq);
-      const heat = (handlers(e)["GET /api/heatmap"] as (q: Q) => any)(new URLSearchParams());
+      const heat = (handlers(e, u)["GET /api/heatmap"] as (q: Q) => any)(new URLSearchParams());
       const sectors = heat.cards.filter((c: any) => c.isSector);
       const focus = [...sectors].sort((a: any, z: any) => (z.score ?? -1) - (a.score ?? -1)).slice(0, 3).map((c: any) => c.symbol);
       const liquid = [...e.rows.values()].filter((r) => e.liquid.has(r.s) && !r.isEtf);
@@ -299,7 +300,7 @@ export function handlers(e: Engine) {
         : "Waiting for market data…";
       const since = newsSince(e);
       return {
-        name: e.displayName, summary, activeSetups: setups, movers,
+        name: u.name, summary, activeSetups: setups, movers,
         bias, focus, breadth: { ...b, buckets: BUCKETS },
         best: {
           breakdowns: liquid.filter((r) => r.tags.includes("Below PDL")).length,
@@ -323,7 +324,7 @@ export function handlers(e: Engine) {
       };
       const decorated = items.map((n) => {
         const r = row(n.symbols[0]);
-        return { ...n, session: sess(n), price: r?.price ?? null, chg: r?.chg ?? null, onWatch: n.symbols.some((s) => e.watch.includes(s)), reaction: reaction(e, n) };
+        return { ...n, session: sess(n), price: r?.price ?? null, chg: r?.chg ?? null, onWatch: n.symbols.some((s) => watch.includes(s)), reaction: reaction(e, n) };
       });
       const sessionCounts = { all: decorated.length, pre: 0, regular: 0, after: 0, overnight: 0 } as Record<string, number>;
       for (const d of decorated) sessionCounts[d.session]++;
@@ -402,7 +403,7 @@ export function handlers(e: Engine) {
           buys: buys.length, buyValue: buys.reduce((a, f) => a + f.pValue, 0),
           sales: sales.length, saleValue: sales.reduce((a, f) => a + f.sValue, 0),
           cluster: clusters[0] ?? null, clusters: clusters.length,
-          onWatch: all.filter((f) => e.watch.includes(f.ticker)).length,
+          onWatch: all.filter((f) => watch.includes(f.ticker)).length,
         },
         mostBought: [...byTicker].sort((a, b) => b[1].value - a[1].value).slice(0, 8).map(([s, x]) => ({ s, value: x.value, insiders: x.insiders.size || 1 })),
         clusters, who, whoTotal: buys.length,
@@ -416,7 +417,7 @@ export function handlers(e: Engine) {
         row: row(s), name: e.assets.get(s)?.name ?? s,
         news: (e.newsBySymbol.get(s) || []).slice(0, 25),
         filings: e.filings.filter((f) => f.ticker === s).slice(0, 20),
-        onWatch: e.watch.includes(s),
+        onWatch: watch.includes(s),
       };
     },
     "GET /api/bars": async (q: Q) => {
@@ -439,31 +440,33 @@ export function handlers(e: Engine) {
     },
 
     // ---------------------------------------------------------------- user data
-    "GET /api/me": () => ({ displayName: e.displayName }),
+    "GET /api/me": () => ({ id: u.id, email: u.email, displayName: u.name }),
     "POST /api/me": async (_q: Q, body: any) => {
-      e.displayName = String(body.displayName || "").slice(0, 32);
-      await e.store.setKv("displayName", e.displayName);
+      const name = String(body.displayName || "").trim().slice(0, 32);
+      if (!name) throw new Error("Name can't be empty");
+      await e.store.renameUser(u.id, name);
+      await e.reloadUser();
       return { ok: true };
     },
     "GET /api/watchlist": () => ({
-      symbols: e.watch, rows: e.watch.map((s) => row(s) ?? { s }),
-      alerts: e.alerts, suggested: e.picks.filter((p) => !e.watch.includes(p.symbol)),
+      symbols: watch, rows: watch.map((s) => row(s) ?? { s }),
+      alerts: myAlerts, suggested: myPicks.filter((p) => !watch.includes(p.symbol)),
     }),
     "POST /api/watchlist": async (_q: Q, body: any) => {
       const s = String(body.symbol || "").toUpperCase();
       if (!/^[A-Z]{1,5}$/.test(s)) throw new Error("bad symbol");
-      if (body.remove) await e.store.removeWatch(s); else await e.store.addWatch(s);
+      if (body.remove) await e.store.removeWatch(u.id, s); else await e.store.addWatch(u.id, s);
       await e.reloadUser();
       return { ok: true };
     },
-    "GET /api/picks": () => ({ picks: e.picks.map((p) => ({ ...p, row: row(p.symbol) })) }),
+    "GET /api/picks": () => ({ picks: myPicks.map((p) => ({ ...p, row: row(p.symbol) })) }),
     "POST /api/picks": async (_q: Q, body: any) => {
-      if (body.delete) await e.store.deletePick(Number(body.delete));
+      if (body.delete) await e.store.deletePick(u.id, Number(body.delete));
       else {
         const s = String(body.symbol || "").toUpperCase();
         if (!/^[A-Z]{1,5}$/.test(s)) throw new Error("bad symbol");
         await e.store.savePick({
-          id: body.id ? Number(body.id) : undefined, symbol: s, trend: body.trend === "Bearish" ? "Bearish" : "Bullish",
+          id: body.id ? Number(body.id) : undefined, userId: u.id, symbol: s, trend: body.trend === "Bearish" ? "Bearish" : "Bullish",
           setup: String(body.setup || "").slice(0, 80), notes: String(body.notes || "").slice(0, 500),
           confidence: body.confidence === "high" ? "high" : "normal",
         });
@@ -472,13 +475,13 @@ export function handlers(e: Engine) {
       return { ok: true };
     },
     "POST /api/alerts": async (_q: Q, body: any) => {
-      if (body.delete) await e.store.deleteAlert(Number(body.delete));
-      else if (body.clearAll) for (const a of e.alerts) await e.store.deleteAlert(a.id);
+      if (body.delete) await e.store.deleteAlert(u.id, Number(body.delete));
+      else if (body.clearAll) for (const a of myAlerts) await e.store.deleteAlert(u.id, a.id);
       else {
         const s = String(body.symbol || "").toUpperCase();
         const price = Number(body.price);
         if (!/^[A-Z]{1,5}$/.test(s) || !(price > 0)) throw new Error("bad alert");
-        await e.store.addAlert(s, body.direction === "below" ? "below" : "above", price);
+        await e.store.addAlert(u.id, s, body.direction === "below" ? "below" : "above", price);
       }
       await e.reloadUser();
       return { ok: true };
@@ -488,7 +491,7 @@ export function handlers(e: Engine) {
       const channel = ["general", "setups", "alerts"].includes(body.channel) ? body.channel : "general";
       const text = String(body.body || "").trim().slice(0, 1000);
       if (!text) throw new Error("empty message");
-      const msg = await e.store.addChat(channel, e.displayName || "Trader", text, !!body.isAlert);
+      const msg = await e.store.addChat(channel, u.name, text, !!body.isAlert);
       e.emit({ type: "chat", message: msg });
       if (msg.isAlert) e.emit({ type: "toast", kind: "chat", ts: msg.createdAt, title: `#${channel} alert`, body: text });
       return { ok: true };
@@ -499,9 +502,9 @@ export function handlers(e: Engine) {
 const INDEX_LIKE = new Set(["SPY", "QQQ", "IWM", "DIA"]);
 
 /** tiny router used by server.ts */
-export async function handleApi(e: Engine, req: IncomingMessage, res: ServerResponse) {
+export async function handleApi(e: Engine, u: User, req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url || "/", "http://x");
-  const h = handlers(e)[`${req.method} ${url.pathname}`];
+  const h = handlers(e, u)[`${req.method} ${url.pathname}`];
   if (!h) {
     res.writeHead(404, { "content-type": "application/json" }).end('{"error":"not found"}');
     return;

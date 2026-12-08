@@ -52,8 +52,8 @@ Every number comes from a real data feed. If a number isn't available you'll see
 
 | Name | What to paste |
 |---|---|
-| `APP_EMAIL` | The email you'll log in with |
-| `APP_PASSWORD` | A password you make up |
+| `SIGNUP_CODE` | An invite code you make up, like `tavin-2026`. Only people you give it to can create an account. |
+| `APP_EMAIL` / `APP_PASSWORD` | Optional: leave blank and just click **Create account** on the site |
 | `ALPACA_KEY_ID` | Alpaca **Key** |
 | `ALPACA_SECRET_KEY` | Alpaca **Secret** |
 | `FINNHUB_API_KEY` | Finnhub key |
@@ -63,7 +63,7 @@ Every number comes from a real data feed. If a number isn't available you'll see
 
 5. Click **Apply**. The first build takes about 5 minutes.
 6. Your site will be at **https://trading-terminal.onrender.com** (or the name Render shows at the top).
-7. Open it, log in, then go to **Settings → Data status** to check every feed is green.
+7. Open it, click **Create account** (enter your invite code), then go to **Settings → Data status** to check every feed is green.
 
 To change a key later: Render → **trading-terminal** → **Environment** → edit → **Save**. It restarts by itself.
 
@@ -121,4 +121,4 @@ npm run check
 ### Known limits
 - GlobeNewswire, Business Wire and Accesswire don't offer free feeds that allow apps, so they're not included. Benzinga (through Alpaca), Finnhub and PR Newswire are.
 - Browser notifications only work while the site is open in a tab.
-- Login is one person only: you.
+- Accounts: anyone with your invite code can sign up. Each person gets their own watchlist, picks, alerts and display name; market data, news and the Community chat are shared. There's no "forgot password" email yet.

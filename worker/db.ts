@@ -6,20 +6,27 @@
 import { createClient, type Client } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { sqliteTable, text, integer, real } from "drizzle-orm/sqlite-core";
-import { desc, eq, gte } from "drizzle-orm";
+import { and, desc, eq, gte } from "drizzle-orm";
 import fs from "node:fs";
-import type { ChatMessage, Filing, NewsItem, Pick, PriceAlert } from "../lib/types";
+import type { ChatMessage, Filing, NewsItem, Pick, PriceAlert, User } from "../lib/types";
 
 export const kv = sqliteTable("kv", { key: text("key").primaryKey(), value: text("value").notNull() });
-export const watchlist = sqliteTable("watchlist", { symbol: text("symbol").primaryKey(), addedAt: integer("added_at").notNull() });
-export const picks = sqliteTable("picks", {
+export const users = sqliteTable("users", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  email: text("email").notNull().unique(), name: text("name").notNull(), passHash: text("pass_hash").notNull(),
+  createdAt: integer("created_at").notNull(),
+});
+export const watchlist = sqliteTable("watchlist", {
+  userId: integer("user_id").notNull(), symbol: text("symbol").notNull(), addedAt: integer("added_at").notNull(),
+});
+export const picks = sqliteTable("picks", {
+  id: integer("id").primaryKey({ autoIncrement: true }), userId: integer("user_id").notNull(),
   symbol: text("symbol").notNull(), trend: text("trend").notNull(), setup: text("setup").notNull(),
   notes: text("notes").notNull(), confidence: text("confidence").notNull(),
   createdAt: integer("created_at").notNull(), updatedAt: integer("updated_at").notNull(),
 });
 export const alerts = sqliteTable("alerts", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
+  id: integer("id").primaryKey({ autoIncrement: true }), userId: integer("user_id").notNull(),
   symbol: text("symbol").notNull(), direction: text("direction").notNull(), price: real("price").notNull(),
   createdAt: integer("created_at").notNull(), triggeredAt: integer("triggered_at"),
 });
@@ -36,9 +43,10 @@ export const profiles = sqliteTable("profiles", {
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS watchlist (symbol TEXT PRIMARY KEY, added_at INTEGER NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS picks (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, trend TEXT NOT NULL, setup TEXT NOT NULL, notes TEXT NOT NULL, confidence TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, direction TEXT NOT NULL, price REAL NOT NULL, created_at INTEGER NOT NULL, triggered_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, pass_hash TEXT NOT NULL, created_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS watchlist (user_id INTEGER NOT NULL, symbol TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (user_id, symbol))`,
+  `CREATE TABLE IF NOT EXISTS picks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, symbol TEXT NOT NULL, trend TEXT NOT NULL, setup TEXT NOT NULL, notes TEXT NOT NULL, confidence TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, symbol TEXT NOT NULL, direction TEXT NOT NULL, price REAL NOT NULL, created_at INTEGER NOT NULL, triggered_at INTEGER)`,
   `CREATE TABLE IF NOT EXISTS chat (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, is_alert INTEGER NOT NULL, created_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS news (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, data TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS news_ts ON news(ts)`,
@@ -67,7 +75,32 @@ export class Store {
   }
 
   async init() {
+    // Tables from the single-user version had no user_id column: rebuild them (they only ever held test data).
+    for (const t of ["watchlist", "picks", "alerts"]) {
+      const cols = await this.client.execute(`PRAGMA table_info(${t})`);
+      if (cols.rows.length && !cols.rows.some((c) => c.name === "user_id")) await this.client.execute(`DROP TABLE ${t}`);
+    }
     for (const s of DDL) await this.client.execute(s);
+  }
+
+  // ---- accounts
+  async userCount(): Promise<number> {
+    const r = await this.client.execute("SELECT COUNT(*) AS n FROM users");
+    return Number(r.rows[0].n);
+  }
+  async userByEmail(email: string): Promise<(User & { passHash: string }) | null> {
+    const r = await this.db.select().from(users).where(eq(users.email, email));
+    return r[0] ? { id: r[0].id, email: r[0].email, name: r[0].name, passHash: r[0].passHash } : null;
+  }
+  async allUsers(): Promise<User[]> {
+    return (await this.db.select().from(users)).map((u) => ({ id: u.id, email: u.email, name: u.name }));
+  }
+  async createUser(email: string, name: string, passHash: string): Promise<User> {
+    const r = await this.db.insert(users).values({ email, name, passHash, createdAt: Date.now() }).returning();
+    return { id: r[0].id, email: r[0].email, name: r[0].name };
+  }
+  async renameUser(id: number, name: string) {
+    await this.db.update(users).set({ name }).where(eq(users.id, id));
   }
 
   // ---- key/value settings
@@ -79,15 +112,15 @@ export class Store {
     await this.db.insert(kv).values({ key, value }).onConflictDoUpdate({ target: kv.key, set: { value } });
   }
 
-  // ---- watchlist
-  async watchlist(): Promise<string[]> {
-    return (await this.db.select().from(watchlist).orderBy(watchlist.addedAt)).map((r) => r.symbol);
+  // ---- watchlist (every user's rows; the engine groups them)
+  async watchlists(): Promise<{ userId: number; symbol: string }[]> {
+    return (await this.db.select().from(watchlist).orderBy(watchlist.addedAt)).map((r) => ({ userId: r.userId, symbol: r.symbol }));
   }
-  async addWatch(symbol: string) {
-    await this.db.insert(watchlist).values({ symbol, addedAt: Date.now() }).onConflictDoNothing();
+  async addWatch(userId: number, symbol: string) {
+    await this.db.insert(watchlist).values({ userId, symbol, addedAt: Date.now() }).onConflictDoNothing();
   }
-  async removeWatch(symbol: string) {
-    await this.db.delete(watchlist).where(eq(watchlist.symbol, symbol));
+  async removeWatch(userId: number, symbol: string) {
+    await this.db.delete(watchlist).where(and(eq(watchlist.userId, userId), eq(watchlist.symbol, symbol)));
   }
 
   // ---- picks
@@ -97,27 +130,27 @@ export class Store {
   async savePick(p: Omit<Pick, "id" | "createdAt" | "updatedAt"> & { id?: number }) {
     const now = Date.now();
     if (p.id) {
-      await this.db.update(picks).set({ symbol: p.symbol, trend: p.trend, setup: p.setup, notes: p.notes, confidence: p.confidence, updatedAt: now }).where(eq(picks.id, p.id));
+      await this.db.update(picks).set({ symbol: p.symbol, trend: p.trend, setup: p.setup, notes: p.notes, confidence: p.confidence, updatedAt: now }).where(and(eq(picks.id, p.id), eq(picks.userId, p.userId)));
     } else {
-      await this.db.insert(picks).values({ symbol: p.symbol, trend: p.trend, setup: p.setup, notes: p.notes, confidence: p.confidence, createdAt: now, updatedAt: now });
+      await this.db.insert(picks).values({ userId: p.userId, symbol: p.symbol, trend: p.trend, setup: p.setup, notes: p.notes, confidence: p.confidence, createdAt: now, updatedAt: now });
     }
   }
-  async deletePick(id: number) {
-    await this.db.delete(picks).where(eq(picks.id, id));
+  async deletePick(userId: number, id: number) {
+    await this.db.delete(picks).where(and(eq(picks.id, id), eq(picks.userId, userId)));
   }
 
   // ---- price alerts
   async alerts(): Promise<PriceAlert[]> {
     return (await this.db.select().from(alerts).orderBy(desc(alerts.createdAt))) as PriceAlert[];
   }
-  async addAlert(symbol: string, direction: "above" | "below", price: number) {
-    await this.db.insert(alerts).values({ symbol, direction, price, createdAt: Date.now(), triggeredAt: null });
+  async addAlert(userId: number, symbol: string, direction: "above" | "below", price: number) {
+    await this.db.insert(alerts).values({ userId, symbol, direction, price, createdAt: Date.now(), triggeredAt: null });
   }
   async triggerAlert(id: number) {
     await this.db.update(alerts).set({ triggeredAt: Date.now() }).where(eq(alerts.id, id));
   }
-  async deleteAlert(id: number) {
-    await this.db.delete(alerts).where(eq(alerts.id, id));
+  async deleteAlert(userId: number, id: number) {
+    await this.db.delete(alerts).where(and(eq(alerts.id, id), eq(alerts.userId, userId)));
   }
 
   // ---- community chat
