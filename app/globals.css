@@ -1,0 +1,69 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ---------- Themes ----------
+   Values are "R G B" so Tailwind can add transparency (e.g. bg-accent/20).
+   Smoke is the default. */
+:root,
+[data-theme="smoke"] {
+  --bg: 41 42 47;        /* page background  #292a2f */
+  --panel: 46 47 52;     /* sidebar / top bar #2e2f34 */
+  --card: 50 51 56;      /* cards            #323338 */
+  --raised: 60 61 67;    /* hover / active   #3c3d43 */
+  --line: 64 65 72;      /* borders          #404148 */
+  --fg: 232 233 237;
+  --muted: 160 162 172;
+  --faint: 112 114 124;
+  --accent: 139 92 246;  /* purple #8b5cf6 */
+  --up: 34 197 94;       /* green  #22c55e */
+  --down: 240 82 82;     /* red    #f05252 */
+  --warn: 245 158 11;    /* orange */
+  --info: 96 165 250;    /* blue */
+  color-scheme: dark;
+}
+[data-theme="dark"] {
+  --bg: 10 10 12;
+  --panel: 17 17 20;
+  --card: 22 22 26;
+  --raised: 34 34 40;
+  --line: 40 40 46;
+  --fg: 236 236 240;
+  --muted: 150 150 160;
+  --faint: 100 100 110;
+  color-scheme: dark;
+}
+[data-theme="mist"] {
+  --bg: 36 42 54;
+  --panel: 42 49 62;
+  --card: 47 55 69;
+  --raised: 59 68 84;
+  --line: 66 76 94;
+  --fg: 230 234 242;
+  --muted: 158 168 186;
+  --faint: 112 122 142;
+  color-scheme: dark;
+}
+[data-theme="light"] {
+  --bg: 243 244 247;
+  --panel: 255 255 255;
+  --card: 255 255 255;
+  --raised: 236 237 242;
+  --line: 223 225 231;
+  --fg: 24 24 30;
+  --muted: 96 99 110;
+  --faint: 140 143 154;
+  --up: 22 163 74;
+  --down: 220 38 38;
+  color-scheme: light;
+}
+
+html, body { height: 100%; }
+body {
+  @apply bg-bg text-fg font-sans antialiased;
+  font-size: 13px;
+}
+.num { @apply font-mono tabular-nums; }
+
+/* thin scrollbars that follow the theme */
+* { scrollbar-width: thin; scrollbar-color: rgb(var(--line)) transparent; }

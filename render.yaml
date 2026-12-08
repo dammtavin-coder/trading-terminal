@@ -1,0 +1,38 @@
+# Render Blueprint — creates the "trading-terminal" web service on the free plan.
+services:
+  - type: web
+    name: trading-terminal
+    runtime: node
+    plan: free
+    region: ohio
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=400
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: DATA_PROVIDER
+        value: alpaca
+      - key: ALPACA_FEED
+        value: iex
+      - key: APP_EMAIL
+        sync: false
+      - key: APP_PASSWORD
+        sync: false
+      - key: ALPACA_KEY_ID
+        sync: false
+      - key: ALPACA_SECRET_KEY
+        sync: false
+      - key: FINNHUB_API_KEY
+        sync: false
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: SEC_USER_AGENT
+        sync: false
