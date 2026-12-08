@@ -18,6 +18,10 @@ const TAG_STYLE: Record<string, string> = {
   News: "border-info/40 bg-info/10 text-info",
   WIIM: "border-info/40 bg-info/10 text-info",
   DEAL: "border-accent/40 bg-accent/10 text-accent",
+  EARN: "border-warn/40 bg-warn/10 text-warn",
+  FDA: "border-info/40 bg-info/10 text-info",
+  LEGAL: "border-down/40 bg-down/10 text-down",
+  NEWS: "border-line bg-raised text-muted",
   "Day 2": "border-accent/40 bg-accent/10 text-accent",
   "Day 3+": "border-accent/40 bg-accent/10 text-accent",
   AH: "border-info/30 bg-info/10 text-info",
@@ -45,7 +49,9 @@ export function Tag({ t, className }: { t: string; className?: string }) {
   );
 }
 
-export function Tags({ tags, max = 3 }: { tags: string[]; max?: number }) {
+const HIDDEN_TAGS = new Set(["Large Gap"]); // used for the Gap tab, not shown as a chip
+export function Tags({ tags: all, max = 3 }: { tags: string[]; max?: number }) {
+  const tags = all.filter((t) => !HIDDEN_TAGS.has(t));
   if (!tags.length) return null;
   return (
     <div className="flex flex-wrap gap-1">
@@ -124,11 +130,9 @@ export function RangeBar({ price, low, high, labels = true, compact }: { price: 
 export function LevelCell({ price, high, low, hiLabel, loLabel }: { price: number | null; high: number | null; low: number | null; hiLabel: string; loLabel: string }) {
   if (price == null || high == null || low == null) return <span className="text-faint">{DASH}</span>;
   const above = price > high, below = price < low;
-  const mid = (high + low) / 2;
-  const bull = above || (!below && price >= mid);
   return (
     <div className="leading-tight">
-      <div className={clsx("text-[11px] font-semibold", bull ? "text-up" : "text-down")}>{bull ? "▲ Bullish" : "▼ Bearish"}</div>
+      <div className={clsx("text-[11px] font-semibold", above ? "text-up" : below ? "text-down" : "text-fg")}>{above ? "▲ Bullish" : below ? "▼ Bearish" : "↔ Inside Range"}</div>
       <div className="num text-[11px] text-muted">
         {above ? `Above ${hiLabel} ${fPrice(high)}` : below ? `Below ${loLabel} ${fPrice(low)}` : `${fPrice(low)} – ${fPrice(high)}`}
       </div>

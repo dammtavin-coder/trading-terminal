@@ -537,7 +537,7 @@ export class Engine {
         themes: this.themesOf.get(s) ?? [],
         tags: [],
         spark,
-        news: latest ? { id: latest.id, ts: latest.ts, headline: latest.headline, source: latest.source, category: latest.category, wiim: latest.wiim } : null,
+        news: latest ? { id: latest.id, ts: latest.ts, headline: latest.headline, source: latest.source, category: latest.category, wiim: latest.wiim, summary: (latest.summary || "").slice(0, 400) } : null,
         newsCount: stories.length,
         day2: d2 && d2.stage !== "Day 1"
           ? { side: d2.side, stage: d2.stage, status: d2.status, day: d2.day, triggerDate: d2.triggerDate, sinceTrigger: d2.sinceTrigger }

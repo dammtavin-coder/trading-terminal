@@ -10,6 +10,7 @@ export type Tag =
 
 export type NewsLite = {
   id: string; ts: number; headline: string; source: string; category: NewsCategory; wiim: boolean;
+  summary: string;           // short summary (shown for "why it's moving" stories)
 };
 
 export type Row = {

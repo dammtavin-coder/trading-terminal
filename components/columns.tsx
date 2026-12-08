@@ -26,14 +26,16 @@ export function tickerCol<R extends Row>(watch: string[], opts: { badge?: string
   };
 }
 
+const NEWS_CHIP: Record<string, string> = { Earnings: "EARN", FDA: "FDA", "M&A": "DEAL", Deal: "DEAL", Legal: "LEGAL" };
+
 export const newsCol = <R extends Row>(): Col<R> => ({
   id: "news", group: "NEWS", label: "News", sub: "WIIM first, else latest wire", width: "280px", mobile: true,
   render: (r) =>
     r.news ? (
-      <div className="line-clamp-3 text-[11px] leading-snug text-fg/90">
+      <div className="line-clamp-4 text-[11px] leading-snug text-fg/90">
         {r.news.wiim && <Tag t="WIIM" className="mr-1" />}
-        {(r.news.category === "M&A" || r.news.category === "Deal") && <Tag t="DEAL" className="mr-1" />}
-        {r.news.headline}
+        <Tag t={NEWS_CHIP[r.news.category] ?? "NEWS"} className="mr-1" />
+        {r.news.wiim && r.news.summary ? r.news.summary : r.news.headline}
         <span className="ml-1 text-faint">· {ago(r.news.ts)}</span>
       </div>
     ) : <span className="text-faint">{DASH}</span>,

@@ -54,8 +54,9 @@ function tabTest(e: Engine, u: User, tab: string, r: Row): boolean {
   switch (tab) {
     case "picks": return e.picksOf(u.id).some((p) => p.symbol === r.s);
     case "mine": return e.watchOf(u.id).includes(r.s);
-    // "Setup Model": breaking yesterday's high or low on at least 1.5× normal volume
-    case "model": return (r.tags.includes("Above PDH") || r.tags.includes("Below PDL")) && (r.rvol ?? 0) >= 1.5;
+    // "Setup Model": the trend lines up on both timeframes —
+    // above yesterday's high AND the pre-market high, or below yesterday's low AND the pre-market low
+    case "model": return (r.tags.includes("Above PDH") && r.tags.includes("Above PMH")) || (r.tags.includes("Below PDL") && r.tags.includes("Below PML"));
     case "news": return r.newsCount > 0;
     case "gaps": return r.tags.includes("Large Gap");
     case "outside": return r.tags.includes("Outside Day");
