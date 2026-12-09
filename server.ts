@@ -139,6 +139,8 @@ async function main() {
       res.writeHead(302, { "set-cookie": `${COOKIE}=; Path=/; Max-Age=0`, location: "/login" });
       return res.end();
     }
+    // Render's health check (not logged in): must answer, or Render rolls the deploy back
+    if (path === "/api/health") return sendJson(res, 200, { ok: true, uptime: engine.uptime() });
     const user = userOf(req, engine);
     if (path === "/api/session") return sendJson(res, 200, { user, signupCode: !!SIGNUP_CODE });
     if (!user && !PUBLIC.some((r) => r.test(path))) {
