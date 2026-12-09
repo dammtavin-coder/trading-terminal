@@ -1,5 +1,6 @@
 // JSON endpoints the pages call. Everything is computed from the engine's in-memory rows.
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { gzipSync } from "node:zlib";
 import type { Engine } from "./engine";
 import type { NewsItem, Row, User } from "../lib/types";
 import { SETTINGS, DEFAULT_FILTERS } from "../config/settings";
@@ -503,6 +504,12 @@ export function handlers(e: Engine, u: User) {
 
 const INDEX_LIKE = new Set(["SPY", "QQQ", "IWM", "DIA"]);
 
+// GET answers are cached until the data they come from changes (the version counters), so several
+// open tabs or people cost one computation. Answers are gzipped and numbers rounded to 6 significant
+// digits (floating-point noise like 5.124563716266354 made responses several times bigger).
+const cache = new Map<string, { body: Buffer; gz: Buffer }>();
+const round = (_k: string, v: unknown) => (typeof v === "number" && !Number.isInteger(v) && isFinite(v) ? Number(v.toPrecision(6)) : v);
+
 /** tiny router used by server.ts */
 export async function handleApi(e: Engine, u: User, req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url || "/", "http://x");
@@ -511,6 +518,15 @@ export async function handleApi(e: Engine, u: User, req: IncomingMessage, res: S
     res.writeHead(404, { "content-type": "application/json" }).end('{"error":"not found"}');
     return;
   }
+  const gzipOk = /\bgzip\b/.test(String(req.headers["accept-encoding"] || ""));
+  const send = (c: { body: Buffer; gz: Buffer }) => {
+    const headers: Record<string, string> = { "content-type": "application/json", "cache-control": "no-store", vary: "accept-encoding" };
+    if (gzipOk) headers["content-encoding"] = "gzip";
+    res.writeHead(200, headers).end(gzipOk ? c.gz : c.body);
+  };
+  const key = req.method === "GET" && !NO_CACHE.has(url.pathname) ? `${u.id}|${url.pathname}${url.search}|${JSON.stringify(e.versions)}` : null;
+  const hit = key ? cache.get(key) : undefined;
+  if (hit) return send(hit);
   try {
     let body: any = {};
     if (req.method === "POST") {
@@ -519,8 +535,16 @@ export async function handleApi(e: Engine, u: User, req: IncomingMessage, res: S
       body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
     }
     const out = await h(url.searchParams, body);
-    res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(out));
+    const raw = Buffer.from(JSON.stringify(out, round));
+    const entry = { body: raw, gz: gzipSync(raw, { level: 6 }) };
+    if (key) {
+      if (cache.size > 300) cache.clear();
+      cache.set(key, entry);
+    }
+    send(entry);
   } catch (err: any) {
     res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: err?.message || "error" }));
   }
 }
+// answers that change without a version bump (live chart bars, status, search, chat)
+const NO_CACHE = new Set(["/api/bars", "/api/status", "/api/search", "/api/chat", "/api/health", "/api/ticker"]);

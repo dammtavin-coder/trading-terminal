@@ -434,16 +434,36 @@ export class Engine {
   private priceTs = new Map<string, number>();
   private lastMarketBump = 0;
 
+  // Recomputing all ~11k rows is the heaviest job here. Render's free plan has a small slice of a CPU,
+  // so it runs at most every 5 s, never overlaps itself, and yields in batches so pages stay responsive.
+  private recomputing = false;
+  private recomputeAgain = false;
+  private lastRecompute = 0;
   scheduleRecompute() {
+    if (this.recomputing) { this.recomputeAgain = true; return; }
     if (this.recomputeTimer) return;
-    this.recomputeTimer = setTimeout(() => {
+    const wait = Math.max(1500, this.lastRecompute + 5000 - Date.now());
+    this.recomputeTimer = setTimeout(async () => {
       this.recomputeTimer = null;
+      this.recomputing = true;
       try {
-        this.recompute();
+        await this.recompute();
       } catch (e: any) {
         log("recompute", e.stack || e.message);
+      } finally {
+        this.recomputing = false;
+        this.lastRecompute = Date.now();
+        if (this.recomputeAgain) { this.recomputeAgain = false; this.scheduleRecompute(); }
       }
-    }, 1500);
+    }, wait);
+  }
+
+  // tell browsers to refetch market data at most every 8 s
+  private bumpTimer: NodeJS.Timeout | null = null;
+  private bumpMarketSoon() {
+    const wait = this.lastMarketBump + 8000 - Date.now();
+    if (wait <= 0) { this.lastMarketBump = Date.now(); this.bump("market"); return; }
+    if (!this.bumpTimer) this.bumpTimer = setTimeout(() => { this.bumpTimer = null; this.bumpMarketSoon(); }, wait);
   }
 
   private dataSlot(): number {
@@ -454,7 +474,7 @@ export class Engine {
     return Math.max(-1, Math.min(SLOTS - 1, slotOf(e.min) - 1));
   }
 
-  recompute() {
+  async recompute() {
     if (!this.current) return;
     const dataEnd = et(this.provider?.realtimeFullMarket ? Date.now() : this.dataEndTs || Date.now() - 16 * 60_000);
     const dataMin = dataEnd.date === this.current ? dataEnd.min : dataEnd.date > (this.current ?? "") ? AH_END : -1;
@@ -462,7 +482,9 @@ export class Engine {
     const nowEt = et(Date.now());
     const regularNow = this.state === "open";
 
+    let n = 0;
     for (const s of this.universe) {
+      if (++n % 1000 === 0) await new Promise((r) => setImmediate(r)); // let waiting page requests through
       const a = this.assets.get(s)!;
       const hist = this.daily.get(s);
       const bars = hist?.bars ?? [];
@@ -518,7 +540,7 @@ export class Engine {
 
       const stories = (this.newsBySymbol.get(s) || []).filter((n) => n.ts >= newsSince);
       const latest = stories[0] ?? null;
-      const spark = t ? [...t.spark] : [];
+      const spark = t ? thin(t.spark, 60) : [];
       if (price != null && src === "live" && spark.length && (this.state === "open" || this.state === "pre" || this.state === "after")) spark.push(price);
 
       const row: Row = {
@@ -552,10 +574,7 @@ export class Engine {
 
     for (const a of this.alerts) if (!a.triggeredAt) this.checkAlerts(a.symbol);
     this.sendIndices();
-    if (Date.now() - this.lastMarketBump > 8000) {
-      this.lastMarketBump = Date.now();
-      this.bump("market");
-    } else this.scheduleRecompute();
+    this.bumpMarketSoon();
   }
 
   // ------------------------------------------------------------------ alerts
@@ -765,6 +784,15 @@ declare global {
   // eslint-disable-next-line no-var
   var __engine: Engine | undefined;
 }
+/** keeps at most `max` evenly spaced points (always the last one) so mini-charts stay light */
+function thin(a: number[], max: number): number[] {
+  if (a.length <= max) return [...a];
+  const step = a.length / max, out: number[] = [];
+  for (let i = 0; i < max - 1; i++) out.push(a[Math.floor(i * step)]);
+  out.push(a[a.length - 1]);
+  return out;
+}
+
 export function getEngine(): Engine {
   if (!globalThis.__engine) globalThis.__engine = new Engine();
   return globalThis.__engine;
