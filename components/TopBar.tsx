@@ -52,7 +52,7 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
             {MARKET_STATE_LABEL[state]}
           </div>
           <div className="text-[9px] text-faint" title={p?.message}>
-            data: {p ? `${p.name} · ${p.name === "none" ? "not connected" : p.priceMode === "real-time" && p.volumeMode === "real-time" ? "real-time" : "live price · volume 15m delayed"}` : "connecting…"}
+            data: {p ? `${p.name} · ${p.name === "none" ? "not connected" : p.priceMode === "real-time" && p.volumeMode === "real-time" ? "real-time" : `live price · volume as of ${p.dataAsOf ? new Date(p.dataAsOf).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" }) : "…"}`}` : "connecting…"}
             {!live.connected && " · reconnecting"}
           </div>
         </div>

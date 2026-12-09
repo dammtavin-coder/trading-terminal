@@ -54,6 +54,7 @@ export type ProviderInfo = {
   name: string;
   priceMode: "real-time" | "delayed";
   volumeMode: "real-time" | "delayed 15m";
+  dataAsOf?: number | null;    // full-market volume/levels are complete up to this time (ms)
   ok: boolean;
   message: string;
 };

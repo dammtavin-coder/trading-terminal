@@ -113,6 +113,7 @@ export class Engine {
       priceMode: p.realtimeFullMarket || this.live.size > 0 ? "real-time" : "delayed",
       volumeMode: p.realtimeFullMarket ? "real-time" : "delayed 15m",
       ok,
+      dataAsOf: p.realtimeFullMarket ? Date.now() : this.dataEndTs || null,
       message: p.realtimeFullMarket
         ? "All exchanges, real-time"
         : "Prices: live (IEX exchange) · volume & levels: full market, 15 min behind",
@@ -474,8 +475,13 @@ export class Engine {
     return Math.max(-1, Math.min(SLOTS - 1, slotOf(e.min) - 1));
   }
 
+  private sentAsOf = 0;
   async recompute() {
     if (!this.current) return;
+    if (this.dataEndTs - this.sentAsOf >= 60_000) {
+      this.sentAsOf = this.dataEndTs;
+      this.emit({ type: "state", state: this.state, provider: this.providerInfo() });
+    }
     const dataEnd = et(this.provider?.realtimeFullMarket ? Date.now() : this.dataEndTs || Date.now() - 16 * 60_000);
     const dataMin = dataEnd.date === this.current ? dataEnd.min : dataEnd.date > (this.current ?? "") ? AH_END : -1;
     const newsSince = this.prev ? etToUtc(this.prev, CLOSE) : Date.now() - 86400_000;

@@ -227,8 +227,26 @@ export function Empty({ children }: { children: React.ReactNode }) {
 }
 
 /** shown when the market-data provider isn't configured or still loading */
-export function DataNotice() {
-  const { provider } = useLive();
+/** "10:02" in ET */
+const etHm = (ms: number) => new Date(ms).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+
+export function DataNotice({ delay = true }: { delay?: boolean }) {
+  const { provider, state } = useLive();
+  if (provider?.ok && provider.volumeMode !== "real-time") {
+    if (!delay) return null;
+    // free plan: say exactly how old the full-market numbers are, so they don't look wrong
+    const asOf = provider.dataAsOf;
+    const marketHours = state === "pre" || state === "open" || state === "after";
+    return (
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-xl border border-line bg-panel px-4 py-2 text-[11px] text-muted">
+        <span className="rounded bg-up/15 px-1.5 font-semibold text-up">Prices: live</span>
+        <span className="rounded bg-warn/15 px-1.5 font-semibold text-warn">
+          Volume · RVOL · PM/AH levels · charts: {asOf ? `as of ${etHm(asOf)} ET` : "loading…"}
+        </span>
+        {marketHours && <span>Free data runs about 15–20 min behind, so volume-based numbers and lists can differ from paid real-time scanners.</span>}
+      </div>
+    );
+  }
   if (!provider || provider.ok) return null;
   return (
     <div className="rounded-xl border border-warn/40 bg-warn/10 px-4 py-2.5 text-[12px] text-warn">
